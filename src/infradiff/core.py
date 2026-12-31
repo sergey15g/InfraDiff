@@ -1,7 +1,11 @@
 """Deterministic, in-memory differences for flat string records."""
 
-from collections.abc import Mapping, Sequence
-from typing import TypedDict
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Literal, TypedDict
+
+from .errors import TableError
+
+Mode = Literal["keys", "counts", "positions", "quiet"]
 
 
 class Change(TypedDict):
@@ -14,6 +18,28 @@ class Report(TypedDict):
     added: list[str]
     removed: list[str]
     changed: list[Change]
+
+
+class Counts(TypedDict):
+    version: int
+    mode: Literal["counts"]
+    added: int
+    removed: int
+    changed: int
+
+
+class Location(TypedDict):
+    before: int
+    after: int
+    fields: list[int]
+
+
+class Positions(TypedDict):
+    version: int
+    mode: Literal["positions"]
+    added: list[int]
+    removed: list[int]
+    changed: list[Location]
 
 
 def _is_text(value: object) -> bool:
@@ -32,23 +58,22 @@ def _is_sequence(value: object) -> bool:
 
 def _index(
     rows: Sequence[Mapping[str, str]], key: str, columns: Sequence[str], side: str
-) -> dict[str, Mapping[str, str]]:
+) -> dict[str, int]:
     if not _is_sequence(rows):
-        raise ValueError(f"{side}: expected a sequence of records")
+        raise TableError("expected_records", side=side)
     required = {key, *columns}
     index = {}
     for number, row in enumerate(rows, start=1):
-        where = f"{side}, record {number}"
         if not isinstance(row, Mapping) or not required.issubset(row):
-            raise ValueError(f"{where}: expected a record with all required fields")
+            raise TableError("missing_fields", side=side, record=number)
         if not all(_is_text(k) and _is_text(v) for k, v in row.items()):
-            raise ValueError(f"{where}: field names and values must be UTF-8 strings")
+            raise TableError("invalid_text", side=side, record=number)
         identity = row[key]
         if not identity.strip():
-            raise ValueError(f"{where}: blank key")
+            raise TableError("blank_key", side=side, record=number)
         if identity in index:
-            raise ValueError(f"{where}: duplicate key")
-        index[identity] = row
+            raise TableError("duplicate_key", side=side, record=number)
+        index[identity] = number
     return index
 
 
@@ -58,12 +83,16 @@ def diff(
     *,
     key: str,
     columns: Sequence[str],
-) -> Report:
+    report: Mode = "keys",
+) -> Report | Counts | Positions | bool:
     """Compare selected columns exactly, leaving the inputs untouched.
 
     Raise ValueError for invalid field selection, malformed rows or ambiguous keys.
-    The report lists identifiers and column names only.
+    The default keys report lists identifiers and column names. Counts and
+    positions contain only numeric findings. Quiet returns True for differences.
     """
+    if report not in ("keys", "counts", "positions", "quiet"):
+        raise ValueError("unknown report mode")
     if not _is_text(key) or not key.strip():
         raise ValueError("specify a nonblank key column")
     if not _is_sequence(columns) or not columns:
@@ -73,18 +102,48 @@ def diff(
     if key in columns or len(set(columns)) != len(columns):
         raise ValueError("select distinct columns other than the key")
 
-    fields = sorted(columns)
-    left = _index(before, key, fields, "before")
-    right = _index(after, key, fields, "after")
-    changes: list[Change] = []
-    for identity in sorted(left.keys() & right.keys()):
-        old, new = left[identity], right[identity]
-        modified = [name for name in fields if old[name] != new[name]]
-        if modified:
-            changes.append({"id": identity, "columns": modified})
+    # Validate both inputs completely before quiet mode can short-circuit.
+    left = _index(before, key, columns, "before")
+    right = _index(after, key, columns, "after")
+
+    def changes() -> Iterator[tuple[str, list[int]]]:
+        # Preserve input order so the positions report reveals no key ordering.
+        for identity, number in left.items():
+            if identity not in right:
+                continue
+            old = before[number - 1]
+            new = after[right[identity] - 1]
+            fields = [
+                i for i, name in enumerate(columns, start=1) if old[name] != new[name]
+            ]
+            if fields:
+                yield identity, fields
+
+    if report == "quiet":
+        return left.keys() != right.keys() or any(changes())
+    if report == "counts":
+        return {
+            "version": 2, "mode": "counts",
+            "added": sum(k not in left for k in right),
+            "removed": sum(k not in right for k in left),
+            "changed": sum(1 for _ in changes()),
+        }
+    if report == "positions":
+        return {
+            "version": 2, "mode": "positions",
+            "added": [n for k, n in right.items() if k not in left],
+            "removed": [n for k, n in left.items() if k not in right],
+            "changed": [
+                {"before": left[k], "after": right[k], "fields": fields}
+                for k, fields in changes()
+            ],
+        }
     return {
         "version": 1,
         "added": sorted(right.keys() - left.keys()),
         "removed": sorted(left.keys() - right.keys()),
-        "changed": changes,
+        "changed": [
+            {"id": k, "columns": sorted(columns[i - 1] for i in fields)}
+            for k, fields in sorted(changes())
+        ],
     }

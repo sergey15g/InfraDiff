@@ -3,7 +3,14 @@
 import csv
 import json
 from pathlib import Path
+from threading import Lock
 from typing import TextIO
+
+from .errors import TableError
+
+DEFAULT_CSV_FIELD_LIMIT = 16 * 1024 * 1024
+MAX_CSV_FIELD_LIMIT = 2**31 - 1
+_csv_lock = Lock()
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -17,36 +24,48 @@ def _csv_rows(stream: TextIO, required: set[str]) -> list[dict[str, str]]:
     reader = csv.reader(stream, strict=True)
     header = next(reader, None)
     if not header or not required.issubset(header):
-        raise ValueError("missing CSV header or required column")
+        raise TableError("missing_csv_header_or_column")
     if len(set(header)) != len(header):
-        raise ValueError("duplicate CSV column")
+        raise TableError("duplicate_csv_column")
     rows = []
     for fields in reader:
         if len(fields) != len(header):
-            raise ValueError(f"wrong field count at CSV line {reader.line_num}")
+            raise TableError("wrong_field_count", record=len(rows) + 1)
         rows.append(dict(zip(header, fields, strict=True)))
     return rows
 
 
-def read_table(path: Path, required: set[str]) -> list[dict[str, str]]:
+def read_table(
+    path: Path, required: set[str], *, csv_field_limit: int = DEFAULT_CSV_FIELD_LIMIT
+) -> list[dict[str, str]]:
     """Read one file. The diff function validates row types and key uniqueness."""
+    if type(csv_field_limit) is not int or not 1 <= csv_field_limit <= MAX_CSV_FIELD_LIMIT:
+        raise TableError("invalid_csv_field_limit")
     extension = path.suffix.lower()
     if extension not in {".csv", ".json"}:
-        raise ValueError("expected a .csv or .json file")
+        raise TableError("unsupported_format")
     try:
         with path.open(encoding="utf-8-sig", newline="") as stream:
             if extension == ".csv":
-                return _csv_rows(stream, required)
+                # csv.field_size_limit is shared across the interpreter.
+                # Serialize our readers and restore the caller's setting on any exit.
+                with _csv_lock:
+                    previous = csv.field_size_limit(csv_field_limit)
+                    try:
+                        return _csv_rows(stream, required)
+                    finally:
+                        csv.field_size_limit(previous)
+            raw = stream.read()
             try:
-                data = json.load(stream, object_pairs_hook=_unique_fields)
+                data = json.loads(raw, object_pairs_hook=_unique_fields)
             except (ValueError, RecursionError):
-                raise ValueError("invalid JSON or duplicate field") from None
+                raise TableError("invalid_json_or_duplicate_field") from None
             if not isinstance(data, list):
-                raise ValueError("expected a JSON array")
+                raise TableError("expected_json_array")
             return data
     except OSError:
-        raise ValueError("cannot read file") from None
+        raise TableError("cannot_read_file") from None
     except UnicodeDecodeError:
-        raise ValueError("expected UTF-8 input") from None
+        raise TableError("invalid_utf8") from None
     except csv.Error:
-        raise ValueError("invalid CSV or field exceeds parser limit") from None
+        raise TableError("invalid_csv_or_field_too_large") from None
