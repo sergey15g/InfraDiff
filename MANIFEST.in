@@ -1,3 +1,4 @@
+include LICENSE CHANGELOG.md CONTRIBUTING.md SECURITY.md
 include docs/SPEC.md
 include examples/*.json
 include examples/*.csv

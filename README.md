@@ -1,10 +1,33 @@
 # InfraDiff
 
-Compare two local CSV or JSON tables by unique key. A row can move without
-appearing as a change. Choose how much detail goes into your logs, from
-an exit status alone to a list of changed keys and field names.
+Compare local CSV and JSON tables by unique key, even when the rows move.
+Run InfraDiff in CI to catch missing records, allow a limited number of
+edits or check for differences without writing table values to logs.
 
-**Private development build · Python 3.11+ · standard library by default**
+**Python 3.11+** · [MIT](LICENSE) · [Security](SECURITY.md) · [Benchmarks](benchmarks/README.md)
+
+## Quick start
+
+From a checkout, install the CLI in a virtual environment. The default
+comparison modes use only the Python standard library at runtime.
+
+```sh
+python -m pip install .
+infradiff examples/before.json examples/after.json --key id --columns text --report counts
+```
+
+```json
+{"version":2,"mode":"counts","added":1,"removed":1,"changed":1}
+```
+
+Exit status **1** means the tables differ under the default policy.
+Use `--quiet` for exit status alone. Without a report option the standard
+mode prints identifiers, so choose a report before using shared CI logs.
+
+You can also install the wheel from the
+[GitHub release](https://github.com/sergey15g/InfraDiff/releases/tag/v0.5.0)
+using `python -m pip install ./infradiff-0.5.0-py3-none-any.whl`.
+The example tables are in the source archive.
 
 ## Try the example
 
@@ -16,14 +39,6 @@ PYTHONPATH=src python -m infradiff examples/before.json examples/after.json --ke
 
 ```json
 {"version":1,"added":["c"],"removed":["b"],"changed":[{"id":"a","columns":["text"]}]}
-```
-
-This example exits with **1** because the tables differ. To install the
-`infradiff` command from a local wheel in a fresh virtual environment, run
-
-```sh
-python -m pip install --no-index --no-deps dist/infradiff-0.5.0-py3-none-any.whl
-infradiff examples/before.json examples/after.json --key id --columns text --format json
 ```
 
 | Exit | Meaning | Output |
@@ -72,16 +87,18 @@ infradiff examples/before.json examples/before.json --key id --columns text --so
 
 ### Unordered files with limited RAM
 
-Install the optional encryption dependency from a trusted source. With the
-wheel and its dependencies already available under `dist/`, use
+Install the optional encryption dependency from the project checkout.
 
 ```sh
-python -m pip install --no-index --find-links dist 'infradiff[low-memory]==0.5.0'
+python -m pip install '.[low-memory]'
 infradiff examples/catalog-before.csv examples/catalog-after.json \
   --key locale,message_id --columns text --low-memory --memory-mib 8
 ```
 
-This example returns counts and exits with 1. In the CLI, `--low-memory`
+For a downloaded wheel, use
+`python -m pip install './infradiff-0.5.0-py3-none-any.whl[low-memory]'`.
+
+The example comparison returns counts and exits with 1. In the CLI, `--low-memory`
 defaults to `counts`. Add `--quiet` for exit status alone. Use either of
 these for memory independent of the number of records at fixed row width.
 Explicit `--report keys` and `--report positions` retain the entire result
@@ -278,10 +295,16 @@ python -m pip install --only-binary=:all: 'cryptography>=46'
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-With setuptools 68+ and wheel available locally, build a wheel offline with
+With setuptools 77.0.3+ and wheel available locally, build a wheel offline with
 
 ```sh
 python -m pip wheel --no-index --no-deps --no-build-isolation -w dist .
 ```
 
+See [contributing](CONTRIBUTING.md) for pull requests and [security](SECURITY.md) for private reports.
 The [specification](docs/SPEC.md) includes the acceptance criteria in Russian.
+
+
+## License
+
+InfraDiff is distributed under the [MIT License](LICENSE).
