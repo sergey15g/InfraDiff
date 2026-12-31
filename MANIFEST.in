@@ -1,5 +1,5 @@
 include LICENSE CHANGELOG.md CONTRIBUTING.md SECURITY.md
-include docs/SPEC.md
+include docs/SPEC.md docs/infradiff-demo.gif
 include examples/*.json
 include examples/*.csv
 include tests/test_*.py

@@ -1,37 +1,60 @@
 # InfraDiff
 
-Compare local CSV and JSON tables by unique key, even when the rows move.
-Run InfraDiff in CI to catch missing records, allow a limited number of
-edits or check for differences without writing table values to logs.
+[![Tests on main](https://github.com/sergey15g/InfraDiff/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sergey15g/InfraDiff/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/sergey15g/InfraDiff?color=2263b4)](https://github.com/sergey15g/InfraDiff/releases/latest)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-326ca4)](pyproject.toml)
+[![MIT license](https://img.shields.io/github/license/sergey15g/InfraDiff?color=07816e)](LICENSE)
 
-**Python 3.11+** · [MIT](LICENSE) · [Security](SECURITY.md) · [Benchmarks](benchmarks/README.md)
+**Compare CSV and JSON files by key, even when rows move.**
+InfraDiff runs locally as a CLI or a Python library. Choose which columns
+to compare and how many changes CI should allow. Use `--report counts`
+to keep identifiers and cell values out of the report.
+
+[Quick start](#quick-start) · [Performance](#performance) · [CI rules](#composite-keys-and-ci-rules) · [Reports](#choosing-a-report) · [Python API](#using-the-library) · [Security](SECURITY.md)
+
+![InfraDiff finds one new translation and one edit. CI blocks the edit at a limit of zero and passes at a limit of one.](docs/infradiff-demo.gif)
 
 ## Quick start
 
-Download the source ZIP or tarball from the
-[GitHub release](https://github.com/sergey15g/InfraDiff/releases/tag/v0.5.0).
-Extract it and open the project directory in a virtual environment.
-The default comparison modes use only the Python standard library at runtime.
+Download and extract the [latest GitHub release](https://github.com/sergey15g/InfraDiff/releases/latest)
+or clone this repository. From the project root, install InfraDiff in a
+Python 3.11+ virtual environment. The default comparison uses only the
+standard library at runtime.
 
 ```sh
 python -m pip install .
-infradiff examples/before.json examples/after.json --key id --columns text --report counts
+```
+
+Compare the [original CSV](examples/catalog-before.csv) with the
+[updated JSON](examples/catalog-after.json) from the demo. Each translation
+has a two-part key, `locale` and `message_id`. The English row moves, the
+French text changes and a new Spanish translation appears.
+
+```sh
+infradiff examples/catalog-before.csv examples/catalog-after.json \
+  --key locale,message_id --columns text --report counts \
+  --fail-on removed,changed --max-changed 1
 ```
 
 ```json
-{"version":2,"mode":"counts","added":1,"removed":1,"changed":1}
+{"version":2,"mode":"counts","added":1,"removed":0,"changed":1}
 ```
 
-Exit status **1** means the tables differ under the default policy.
-Use `--quiet` for exit status alone. Without a report option the standard
-mode prints identifiers, so choose a report before using shared CI logs.
+The command exits **0** because the policy allows additions and one edit.
+Run it again with `--max-changed 0` to get **exit 1** with the same counts.
+Removing any translation would block the build under either policy.
 
-## Try the example
+Use `--quiet` for exit status alone. The default in-memory report prints
+identifiers, so choose a [report mode](#choosing-a-report) before logging
+results in shared CI.
 
-From a checkout, run the module directly with Python.
+### Single-key example
+
+To see which IDs changed, run this example from the project root.
+With the default policy, any difference returns **1**.
 
 ```sh
-PYTHONPATH=src python -m infradiff examples/before.json examples/after.json --key id --columns text
+infradiff examples/before.json examples/after.json --key id --columns text
 ```
 
 ```json
@@ -40,10 +63,30 @@ PYTHONPATH=src python -m infradiff examples/before.json examples/after.json --ke
 
 | Exit | Meaning | Output |
 | --- | --- | --- |
-| 0 | Within policy (default: equal) | Full report on stdout |
-| 1 | Policy exceeded (default: any difference) | Full report on stdout |
+| 0 | Within policy (equal by default) | Selected report on stdout |
+| 1 | Policy exceeded (any difference by default) | Selected report on stdout |
 | 2 | Invalid input, arguments or storage failure | Diagnostic on stderr, no report |
 | 130 | Interrupted during comparison | No report |
+
+## Performance
+
+At **1 million rows per file**, `--low-memory` reduced peak memory from
+**387.0 MiB to 29.7 MiB** in this benchmark. It took about six times as
+long. At 10,000 rows the default index was both faster and smaller.
+
+| Rows per file | Default time | Default peak RSS | Low-memory time | Low-memory peak RSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 0.216 s | 13.8 MiB | 0.443 s | 30.0 MiB |
+| 100,000 | 0.848 s | 48.9 MiB | 3.495 s | 29.8 MiB |
+| 1,000,000 | 7.527 s | 387.0 MiB | 45.300 s | 29.7 MiB |
+
+These are medians of three runs per mode on independently shuffled synthetic CSV
+files with `--report counts` (InfraDiff 0.5.0, CPython 3.12.14, Linux x86-64).
+Peak RSS measures resident memory for the whole process. The 8 MiB sort
+buffer target applies only to initial batches. Wider rows and detailed
+reports can use more memory.
+
+[Reproduce the benchmark](benchmarks/README.md) · [Raw measurements](benchmarks/results-0.5.0.csv) · [Set up low-memory mode](#unordered-files-with-limited-ram)
 
 ## Comparing large files
 
@@ -123,23 +166,18 @@ in RAM. Positions always refer to the original input order.
 
 ## Composite keys and CI rules
 
-The sample catalog uses the same message ID in multiple languages. This job
-allows new translations and one edited translation. Removing any translation
-or editing a second one blocks the build.
+To block all edits and removals while allowing new translations, use the
+stricter policy from the [demo](#quick-start).
 
 ```sh
 infradiff examples/catalog-before.csv examples/catalog-after.json \
-  --key locale,message_id --columns text \
-  --fail-on removed,changed --max-changed 1 --report counts
+  --key locale,message_id --columns text --report counts \
+  --fail-on removed,changed --max-changed 0
 ```
 
-```json
-{"version":2,"mode":"counts","added":1,"removed":0,"changed":1}
-```
-
-The example exits **0**. Change the limit to zero for **1** with the same
-report. In a CI step, let the command's status propagate. Suppressing all
-nonzero statuses would also hide invalid input.
+This returns **1** for the sample catalog because the French text changed.
+In a CI step, let the command's status propagate. Suppressing all nonzero
+statuses would also hide invalid input.
 
 - `--fail-on any` (default) checks additions, removals and changed records.
   Select events with `--fail-on removed,changed` or repeat the flag once per
@@ -185,13 +223,15 @@ Quiet suppresses both output streams for all handled statuses.
 It validates both tables even when the first row differs. Give only one report
 option per invocation. Use `infradiff --help` separately to see all options.
 
-For the same example, append `--report counts` to get
+Append `--report counts` to the [single-key example](#single-key-example)
+to see the totals.
 
 ```json
 {"version":2,"mode":"counts","added":1,"removed":1,"changed":1}
 ```
 
-A record with several edits counts once. With `--report positions` the result is
+A record with several edits counts once. Use `--report positions` to locate
+those changes by record and field number.
 
 ```json
 {"version":2,"mode":"positions","added":[1],"removed":[2],"changed":[{"before":1,"after":2,"fields":[1]}]}
@@ -279,8 +319,14 @@ assert summary["changed"] == 1
 
 ## Development
 
-The [test workflow](.github/workflows/ci.yml) runs on pushes to main, pull
-requests and manual dispatch. The matrix covers Python 3.11–3.15 with
+You can run the CLI directly from a checkout without installing InfraDiff.
+
+```sh
+PYTHONPATH=src python -m infradiff examples/before.json examples/after.json --key id --columns text
+```
+
+The [test workflow](https://github.com/sergey15g/InfraDiff/blob/main/.github/workflows/ci.yml)
+runs on pushes to main, pull requests and manual dispatch. The matrix covers Python 3.11–3.15 with
 read-only repository permissions, synthetic fixtures and no artifact uploads.
 Install the optional dependency to include external sorting tests locally.
 
@@ -297,7 +343,6 @@ python -m pip wheel --no-index --no-deps --no-build-isolation -w dist .
 
 See [contributing](CONTRIBUTING.md) for pull requests and [security](SECURITY.md) for private reports.
 The [specification](docs/SPEC.md) includes the acceptance criteria in Russian.
-
 
 ## License
 
