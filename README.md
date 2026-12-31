@@ -4,7 +4,7 @@ Compare two local CSV or JSON tables by unique key. A row can move without
 appearing as a change. Choose how much detail goes into your logs, from
 an exit status alone to a list of changed keys and field names.
 
-**Private development build · Python 3.11+ · no runtime dependencies**
+**Private development build · Python 3.11+ · standard library by default**
 
 ## Try the example
 
@@ -22,7 +22,7 @@ This example exits with **1** because the tables differ. To install the
 `infradiff` command from a local wheel in a fresh virtual environment, run
 
 ```sh
-python -m pip install --no-index --no-deps dist/infradiff-0.4.0-py3-none-any.whl
+python -m pip install --no-index --no-deps dist/infradiff-0.5.0-py3-none-any.whl
 infradiff examples/before.json examples/after.json --key id --columns text --format json
 ```
 
@@ -30,9 +30,18 @@ infradiff examples/before.json examples/after.json --key id --columns text --for
 | --- | --- | --- |
 | 0 | Within policy (default: equal) | Full report on stdout |
 | 1 | Policy exceeded (default: any difference) | Full report on stdout |
-| 2 | Invalid input or invocation | Diagnostic on stderr, no report |
+| 2 | Invalid input, arguments or storage failure | Diagnostic on stderr, no report |
+| 130 | Interrupted during comparison | No report |
 
 ## Comparing large files
+
+| Input | Suggested flags | Working storage with counts or quiet |
+| --- | --- | --- |
+| Any order, index fits in RAM | `--report counts` | One in-memory index |
+| Strictly increasing keys on both sides | `--sorted --report counts` | Streaming buffers |
+| Any order, limited RAM | `--low-memory` | Sort buffer and encrypted temporary files |
+
+### In-memory index and sorted merge
 
 CSV rows and JSON array members are read incrementally. In the default mode
 inputs can arrive in any order. The index retains keys and the selected
@@ -60,6 +69,46 @@ infradiff examples/before.json examples/before.json --key id --columns text --so
   `positions` modes retain the findings until both inputs are validated.
 - No intermediate table files are written. See the [benchmark protocol](benchmarks/README.md)
   for datasets, commands and measurement limits.
+
+### Unordered files with limited RAM
+
+Install the optional encryption dependency from a trusted source. With the
+wheel and its dependencies already available under `dist/`, use
+
+```sh
+python -m pip install --no-index --find-links dist 'infradiff[low-memory]==0.5.0'
+infradiff examples/catalog-before.csv examples/catalog-after.json \
+  --key locale,message_id --columns text --low-memory --memory-mib 8
+```
+
+This example returns counts and exits with 1. In the CLI, `--low-memory`
+defaults to `counts`. Add `--quiet` for exit status alone. Use either of
+these for memory independent of the number of records at fixed row width.
+Explicit `--report keys` and `--report positions` retain the entire result
+in RAM. Positions always refer to the original input order.
+
+- `--memory-mib N` sets the target size of each initial sort batch in MiB
+  (positive integer, default 8). Total RSS also includes Python, encryption,
+  parser buffers and merge blocks. A single record can exceed the target.
+  Allow room for the largest records in up to 16 simultaneous input runs.
+- `--temp-dir PATH` chooses an existing trusted local directory. Otherwise
+  Python chooses its temporary directory. Use disk-backed storage when RAM
+  is scarce. A RAM-backed filesystem can exhaust a container's memory.
+  Both storage flags require `--low-memory`, which excludes `--sorted`.
+- Sorting trades speed and disk space for lower peak RAM. Two generations
+  of sorted runs can coexist. Allow space for two copies of the projected
+  data with JSON escaping, record numbers and encryption overhead. Up to
+  32 temporary handles can be open at once.
+- Each temporary file contains authenticated AES-256-GCM blocks. Each file
+  uses a fresh in-memory key and sequential nonces. Only key components,
+  selected values, the input side and record numbers are serialized.
+  Exact strings determine equality. Input files are never modified.
+- A missing encryption dependency, unavailable directory, full disk or
+  invalid block stops the comparison with exit 2 and no report. There is
+  no plaintext fallback. Handles close on success, error or a caught
+  interrupt. File lengths, I/O timing, OS swap, crash dumps and a privileged
+  observer of process memory are outside this protection. The OS controls
+  cleanup on abrupt termination.
 
 ## Composite keys and CI rules
 
@@ -116,12 +165,12 @@ is used to join values. A single key keeps the original v1 string format.
 
 | Option | Successful comparison | Information disclosed |
 | --- | --- | --- |
-| `--report keys` (default) | v1 for one key column, v3 for multiple | Added, removed and changed identifiers, changed field names |
+| `--report keys` (default without `--low-memory`) | v1 for one key column, v3 for multiple | Added, removed and changed identifiers, changed field names |
 | `--report counts` | v2 JSON with three row counts | Number of additions, removals and changed records |
 | `--report positions` | v2 JSON with record and field positions | Which records and fields differ, including their order |
 | `--report quiet` or `--quiet` | Exit code only | Policy satisfied, exceeded or error |
 
-Quiet overrides the output column in the exit table for **all three statuses**.
+Quiet suppresses both output streams for all handled statuses.
 It validates both tables even when the first row differs. Give only one report
 option per invocation. Use `infradiff --help` separately to see all options.
 
@@ -150,7 +199,7 @@ input errors print only a fixed reason code and, when applicable, the side
 (`before` or `after`) to stderr. Argument errors omit the supplied arguments.
 These protections cover the tool's normal output and handled errors. Shell
 tracing, CI command echo and process listings may still reveal paths and
-arguments. Avoid sensitive command lines. The default keys mode exposes every key component. CI rules change the exit status only. They never filter the report.
+arguments. Avoid sensitive command lines. The keys report exposes every key component. CI rules change the exit status only. They never filter the report.
 
 ## Using the library
 
@@ -185,6 +234,18 @@ summary = diff_files(
 assert summary["added"] == summary["changed"] == 1
 ```
 
+For external sorting, both Python functions accept `memory_mib=8` and
+optionally `temp_dir=path`. In Python the default report stays `keys`.
+Select `counts` or `quiet` explicitly to avoid collecting identifiers.
+
+```python
+summary = diff_files(
+    "examples/catalog-before.csv", "examples/catalog-after.json",
+    key=["locale", "message_id"], columns=["text"], report="counts", memory_mib=8,
+)
+assert summary["changed"] == 1
+```
+
 ## Input rules
 
 - Each file can be either UTF-8 CSV with a header or a UTF-8 JSON array of flat
@@ -210,9 +271,10 @@ assert summary["added"] == summary["changed"] == 1
 The [test workflow](.github/workflows/ci.yml) runs on pushes to main, pull
 requests and manual dispatch. The matrix covers Python 3.11–3.15 with
 read-only repository permissions, synthetic fixtures and no artifact uploads.
-Run the same tests locally with
+Install the optional dependency to include external sorting tests locally.
 
 ```sh
+python -m pip install --only-binary=:all: 'cryptography>=46'
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 

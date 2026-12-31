@@ -1,9 +1,11 @@
-"""Measure the Linux CLI in fresh processes on synthetic tables. No dependencies."""
+"""Measure the Linux CLI in fresh processes on synthetic tables."""
 
 import argparse
 import csv
 import json
+import multiprocessing
 import os
+import random
 from pathlib import Path
 import subprocess
 import sys
@@ -11,9 +13,14 @@ import tempfile
 import time
 
 
-def generate(path, count, *, after, reverse):
+def generate(path, count, after, layout):
     """Replace one key and edit one shared record per block of 100."""
-    indices = range(count - 1, -1, -1) if reverse else range(count)
+    indices = range(count)
+    if layout == "reverse" and after:
+        indices = reversed(indices)
+    if layout == "shuffled":
+        indices = list(indices)
+        random.Random(1205 + int(after)).shuffle(indices)
     names = ("catalog", "id", "text", "status", "ignored")
     with path.open("w", encoding="utf-8", newline="") as stream:
         writer = csv.writer(stream)
@@ -36,11 +43,10 @@ def generate(path, count, *, after, reverse):
             stream.write("]")
 
 
-def measure(src, ordered, left, right, count):
+def measure(src, flags, left, right, count):
     cmd = [sys.executable, "-B", "-m", "infradiff", str(left), str(right),
            "--key", "catalog,id", "--columns", "text,status", "--report", "counts"]
-    if ordered:
-        cmd.append("--sorted")
+    cmd.extend(flags)
     env = dict(os.environ, PYTHONPATH=str(src.resolve()), PYTHONHASHSEED="42")
     # wait4 gives the high-water mark of this particular child, not earlier runs.
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
@@ -54,37 +60,45 @@ def measure(src, ordered, left, right, count):
                     "removed": count // 100, "changed": count // 100}
         if child.returncode != 1 or err.tell() or json.load(out) != expected:
             raise RuntimeError("unexpected status, diagnostics or counts")
-    return f"{elapsed:.6f}", usage.ru_maxrss
+    return f"{elapsed:.6f}", usage.ru_maxrss, usage.ru_oublock // 2
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--baseline", type=Path, required=True, help="v0.3 src directory")
+    parser.add_argument("--baseline", type=Path, required=True, help="v0.4 src directory")
     parser.add_argument("--current", type=Path, default=Path("src"))
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--sizes", type=int, nargs="+", default=[10000, 100000, 1000000])
-    parser.add_argument("--layout", choices=["ordered", "reverse"], default="ordered")
+    parser.add_argument("--layout", choices=["ordered", "reverse", "shuffled"], default="shuffled")
     parser.add_argument("--format", choices=["csv", "json", "mixed"], default="csv")
     args = parser.parse_args()
     if sys.platform != "linux" or args.repeats < 1:
         parser.error("requires Linux and at least one repetition")
     if any(n <= 0 or n % 100 for n in args.sizes):
         parser.error("sizes must be positive multiples of 100")
-    variants = [("0.3", args.baseline, False), ("0.4", args.current, False)]
+    variants = [("0.4", args.baseline, []), ("0.5", args.current, []),
+                ("0.5-low", args.current, ["--low-memory"])]
     if args.layout == "ordered":
-        variants.append(("0.4-sorted", args.current, True))
+        variants.append(("0.5-sorted", args.current, ["--sorted"]))
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["format", "layout", "rows_per_file", "trial", "variant", "seconds", "peak_kib"])
+    writer.writerow(["format", "layout", "rows_per_file", "trial", "variant", "seconds", "peak_kib", "written_kib"])
     with tempfile.TemporaryDirectory() as directory:
         left = Path(directory) / ("left.json" if args.format == "json" else "left.csv")
         right = Path(directory) / ("right.csv" if args.format == "csv" else "right.json")
         for count in args.sizes:
-            generate(left, count, after=False, reverse=False)
-            generate(right, count, after=True, reverse=args.layout == "reverse")
+            # Keep the shuffle list out of the parent and the child's RSS.
+            for path, after in ((left, False), (right, True)):
+                generator = multiprocessing.get_context("fork").Process(
+                    target=generate, args=(path, count, after, args.layout)
+                )
+                generator.start()
+                generator.join()
+                if generator.exitcode:
+                    raise RuntimeError("input generation failed")
             for trial in range(args.repeats):
                 offset = trial % len(variants)
-                for label, src, ordered in variants[offset:] + variants[:offset]:
-                    result = measure(src, ordered, left, right, count)
+                for label, src, flags in variants[offset:] + variants[:offset]:
+                    result = measure(src, flags, left, right, count)
                     writer.writerow([args.format, args.layout, count, trial + 1, label, *result])
                     sys.stdout.flush()
 

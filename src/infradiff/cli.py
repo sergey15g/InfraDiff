@@ -79,14 +79,26 @@ def _parse(argv: list[str], silent: bool) -> argparse.Namespace:
             "--max-" + event, action="append", metavar="N",
             help=f"allow up to N {event} records (default: 0 for selected events)",
         )
-    parser.add_argument(
+    strategy = parser.add_mutually_exclusive_group()
+    strategy.add_argument(
+        "--low-memory", action="store_true",
+        help="encrypted external sort for unordered inputs (requires infradiff[low-memory])",
+    )
+    strategy.add_argument(
         "--sorted", action="store_true", help="merge inputs strictly increasing by key",
+    )
+    parser.add_argument(
+        "--memory-mib", type=int, metavar="N",
+        help="target initial sort buffer in MiB (default 8 with --low-memory, not an RSS cap)",
+    )
+    parser.add_argument(
+        "--temp-dir", type=Path, help="directory for encrypted temporary files with --low-memory",
     )
     parser.add_argument("--columns", required=True, help="comma-separated column names")
     parser.add_argument("--format", choices=["json"], default="json")
     parser.add_argument(
         "--report", choices=get_args(Mode), action="append",
-        help="keys (default) includes IDs and names. counts and positions omit both.",
+        help="keys includes IDs and names. Default: counts with --low-memory, keys otherwise.",
     )
     parser.add_argument(
         "--quiet", action="append_const", const="quiet", dest="report",
@@ -97,9 +109,16 @@ def _parse(argv: list[str], silent: bool) -> argparse.Namespace:
         help=f"maximum characters per CSV field (default: {DEFAULT_CSV_FIELD_LIMIT})",
     )
     args = parser.parse_args(argv)
+    if args.low_memory:
+        if args.memory_mib is None:
+            args.memory_mib = 8
+        if args.memory_mib < 1:
+            raise ValueError("invalid sort buffer")
+    elif args.memory_mib is not None or args.temp_dir is not None:
+        raise ValueError("storage options require --low-memory")
     if args.report and len(args.report) > 1:
         raise ValueError("choose one report mode")
-    args.report = args.report[0] if args.report else "keys"
+    args.report = args.report[0] if args.report else ("counts" if args.low_memory else "keys")
     if not 1 <= args.csv_field_limit <= MAX_CSV_FIELD_LIMIT:
         raise ValueError("invalid field size")
     args.keys = args.key_literal or [name for group in args.key for name in group.split(",")]
@@ -125,11 +144,19 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = diff_files(
             args.before, args.after, key=args.keys, columns=columns, report=mode,
+            memory_mib=args.memory_mib, temp_dir=args.temp_dir,
             sorted_keys=args.sorted, csv_field_limit=args.csv_field_limit,
         )
+    except KeyboardInterrupt:
+        return 130
+    except MemoryError:
+        if not silent:
+            print("infradiff: insufficient_memory", file=sys.stderr)
+        return 2
     except TableError as exc:
         if not silent:
-            detail = str(exc) if args.report == "keys" else exc.code
+            detail = (str(exc).removeprefix(f"{exc.side}: ")
+                      if args.report == "keys" else exc.code)
             print(f"infradiff: {exc.side}: {detail}", file=sys.stderr)
         return 2
     except ValueError:

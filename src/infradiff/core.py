@@ -2,6 +2,7 @@
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from operator import itemgetter
+from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
 from .errors import TableError
@@ -226,14 +227,24 @@ class _Result:
 
 
 def _compare(before: Iterable[Row], after: Iterable[Row], *, keys: Identity,
-             columns: Sequence[str], report: Mode, sorted_keys: bool):
+             columns: Sequence[str], report: Mode, sorted_keys: bool,
+             memory_mib: int | None, temp_dir: str | Path | None):
     if report not in ("keys", "counts", "positions", "quiet"):
         raise ValueError("unknown report mode")
     if not isinstance(sorted_keys, bool):
         raise ValueError("sorted_keys must be a boolean")
     result = _Result(report, columns, len(keys) > 1)
-    algorithm = _merge if sorted_keys else _indexed
-    algorithm(before, after, result)
+    if memory_mib is not None:
+        if sorted_keys or type(memory_mib) is not int or memory_mib < 1:
+            raise ValueError("use a positive run size with unsorted inputs")
+        from .external import compare_external
+        compare_external(before, after, result, memory_mib, temp_dir)
+    elif temp_dir is not None:
+        raise ValueError("temp_dir requires memory_mib")
+    elif sorted_keys:
+        _merge(before, after, result)
+    else:
+        _indexed(before, after, result)
     return result.finish()
 
 
@@ -245,11 +256,14 @@ def diff(
     columns: Sequence[str],
     report: Mode = "keys",
     sorted_keys: bool = False,
+    memory_mib: int | None = None,
+    temp_dir: str | Path | None = None,
 ) -> Report | Counts | Positions | bool:
     """Compare two iterables of string mappings, consuming each once.
 
     A string selects one literal key name. A sequence selects an ordered key.
     With sorted_keys=True both inputs must be strictly increasing by that key.
+    memory_mib selects encrypted external sorting with a target initial run size.
     Invalid input raises ValueError, even after an earlier difference.
     Quiet returns True for differences.
     """
@@ -263,4 +277,5 @@ def diff(
         _project(before, keys, columns, "before"),
         _project(after, keys, columns, "after"),
         keys=keys, columns=columns, report=report, sorted_keys=sorted_keys,
+        memory_mib=memory_mib, temp_dir=temp_dir,
     )

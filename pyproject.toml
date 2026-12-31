@@ -4,12 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "infradiff"
-version = "0.4.0"
+version = "0.5.0"
 description = "Compare local CSV and JSON tables by simple or composite keys."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
 classifiers = ["Private :: Do Not Upload"]
+
+[project.optional-dependencies]
+low-memory = ["cryptography>=46"]
 
 [project.scripts]
 infradiff = "infradiff.cli:main"

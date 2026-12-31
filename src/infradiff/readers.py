@@ -151,6 +151,7 @@ def _rows(path: Path, keys: Identity, columns: Sequence[str], side: str) -> Iter
 def diff_files(
     before: str | Path, after: str | Path, *, key: str | Sequence[str], columns: Sequence[str],
     report: Mode = "keys", sorted_keys: bool = False,
+    memory_mib: int | None = None, temp_dir: str | Path | None = None,
     csv_field_limit: int = DEFAULT_CSV_FIELD_LIMIT,
 ):
     """Compare local tables without materializing either file as a list."""
@@ -162,7 +163,7 @@ def diff_files(
         closing(_rows(after, keys, columns, "after")) as right,
     ):
         return _compare(left, right, keys=keys, columns=columns, report=report,
-                        sorted_keys=sorted_keys)
+                        sorted_keys=sorted_keys, memory_mib=memory_mib, temp_dir=temp_dir)
 
 
 def read_table(
