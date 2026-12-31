@@ -1,4 +1,4 @@
-"""Compare two tables by a unique string key."""
+"""Compare two tables by one or more key columns."""
 
 from .core import diff
 

@@ -1,0 +1,5 @@
+[
+  {"locale": "fr", "message_id": "001", "text": "Bonjour"},
+  {"locale": "en", "message_id": "001", "text": "Hello"},
+  {"locale": "es", "message_id": "001", "text": "Hola"}
+]

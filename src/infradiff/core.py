@@ -1,22 +1,25 @@
 """Deterministic, in-memory differences for flat string records."""
 
 from collections.abc import Iterator, Mapping, Sequence
-from typing import Literal, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
 from .errors import TableError
 
 Mode = Literal["keys", "counts", "positions", "quiet"]
+Identity = tuple[str, ...]
+ReportedKey = str | list[str]
 
 
 class Change(TypedDict):
-    id: str
+    id: ReportedKey
     columns: list[str]
 
 
 class Report(TypedDict):
     version: int
-    added: list[str]
-    removed: list[str]
+    mode: NotRequired[Literal["keys"]]
+    added: list[ReportedKey]
+    removed: list[ReportedKey]
     changed: list[Change]
 
 
@@ -56,20 +59,34 @@ def _is_sequence(value: object) -> bool:
     return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
 
 
+def _validate_selection(key: str | Sequence[str], columns: Sequence[str]) -> Identity:
+    keys = (key,) if isinstance(key, str) else key
+    for names in (keys, columns):
+        if not _is_sequence(names) or not names:
+            raise ValueError("specify nonempty key and column lists")
+        if any(not _is_text(name) or not name.strip() for name in names):
+            raise ValueError("column names must be nonblank strings")
+        if len(set(names)) != len(names):
+            raise ValueError("duplicate column selection")
+    if not set(keys).isdisjoint(columns):
+        raise ValueError("key columns cannot be compared")
+    return tuple(keys)
+
+
 def _index(
-    rows: Sequence[Mapping[str, str]], key: str, columns: Sequence[str], side: str
-) -> dict[str, int]:
+    rows: Sequence[Mapping[str, str]], keys: Identity, columns: Sequence[str], side: str
+) -> dict[Identity, int]:
     if not _is_sequence(rows):
         raise TableError("expected_records", side=side)
-    required = {key, *columns}
+    required = {*keys, *columns}
     index = {}
     for number, row in enumerate(rows, start=1):
         if not isinstance(row, Mapping) or not required.issubset(row):
             raise TableError("missing_fields", side=side, record=number)
         if not all(_is_text(k) and _is_text(v) for k, v in row.items()):
             raise TableError("invalid_text", side=side, record=number)
-        identity = row[key]
-        if not identity.strip():
+        identity = tuple(row[name] for name in keys)
+        if any(not part.strip() for part in identity):
             raise TableError("blank_key", side=side, record=number)
         if identity in index:
             raise TableError("duplicate_key", side=side, record=number)
@@ -81,32 +98,26 @@ def diff(
     before: Sequence[Mapping[str, str]],
     after: Sequence[Mapping[str, str]],
     *,
-    key: str,
+    key: str | Sequence[str],
     columns: Sequence[str],
     report: Mode = "keys",
 ) -> Report | Counts | Positions | bool:
     """Compare selected columns exactly, leaving the inputs untouched.
 
+    A string selects one literal key name. A sequence selects an ordered key.
     Raise ValueError for invalid field selection, malformed rows or ambiguous keys.
     The default keys report lists identifiers and column names. Counts and
     positions contain only numeric findings. Quiet returns True for differences.
     """
     if report not in ("keys", "counts", "positions", "quiet"):
         raise ValueError("unknown report mode")
-    if not _is_text(key) or not key.strip():
-        raise ValueError("specify a nonblank key column")
-    if not _is_sequence(columns) or not columns:
-        raise ValueError("specify a nonempty sequence of columns")
-    if any(not _is_text(name) or not name.strip() for name in columns):
-        raise ValueError("column names must be nonblank strings")
-    if key in columns or len(set(columns)) != len(columns):
-        raise ValueError("select distinct columns other than the key")
+    keys = _validate_selection(key, columns)
 
     # Validate both inputs completely before quiet mode can short-circuit.
-    left = _index(before, key, columns, "before")
-    right = _index(after, key, columns, "after")
+    left = _index(before, keys, columns, "before")
+    right = _index(after, keys, columns, "after")
 
-    def changes() -> Iterator[tuple[str, list[int]]]:
+    def changes() -> Iterator[tuple[Identity, list[int]]]:
         # Preserve input order so the positions report reveals no key ordering.
         for identity, number in left.items():
             if identity not in right:
@@ -138,12 +149,19 @@ def diff(
                 for k, fields in changes()
             ],
         }
-    return {
-        "version": 1,
-        "added": sorted(right.keys() - left.keys()),
-        "removed": sorted(left.keys() - right.keys()),
+
+    def display(identity: Identity) -> ReportedKey:
+        return identity[0] if len(keys) == 1 else list(identity)
+
+    result: Report = {
+        "version": 1 if len(keys) == 1 else 3,
+        "added": [display(k) for k in sorted(right.keys() - left.keys())],
+        "removed": [display(k) for k in sorted(left.keys() - right.keys())],
         "changed": [
-            {"id": k, "columns": sorted(columns[i - 1] for i in fields)}
+            {"id": display(k), "columns": sorted(columns[i - 1] for i in fields)}
             for k, fields in sorted(changes())
         ],
     }
+    if len(keys) > 1:
+        result["mode"] = "keys"
+    return result

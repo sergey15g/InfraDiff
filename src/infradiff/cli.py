@@ -10,6 +10,32 @@ from .core import Mode, diff
 from .errors import TableError
 from .readers import DEFAULT_CSV_FIELD_LIMIT, MAX_CSV_FIELD_LIMIT, read_table
 
+EVENTS = ("added", "removed", "changed")
+
+
+def _limits(args: argparse.Namespace) -> dict[str, int]:
+    """Only selected events can block a build. Their default allowance is zero."""
+    selected = [item for group in args.fail_on or ["any"] for item in group.split(",")]
+    if selected == ["any"]:
+        selected = list(EVENTS)
+    elif selected == ["none"]:
+        selected = []
+    elif len(set(selected)) != len(selected) or not set(selected).issubset(EVENTS):
+        raise ValueError("invalid event selection")
+
+    limits = dict.fromkeys(selected, 0)
+    for event in EVENTS:
+        values = getattr(args, "max_" + event)
+        if values is None:
+            continue
+        if event not in limits or len(values) != 1:
+            raise ValueError("unexpected or repeated threshold")
+        value = values[0]
+        if not value.isascii() or not value.isdecimal():
+            raise ValueError("expected a nonnegative integer")
+        limits[event] = int(value)
+    return limits
+
 
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
@@ -33,13 +59,26 @@ def _parse(argv: list[str], silent: bool) -> argparse.Namespace:
     parser = _Parser(
         prog="infradiff",
         description="Compare two UTF-8 CSV or JSON tables by unique key.",
-        epilog="Exit codes: 0 equal, 1 different, 2 invalid input or arguments.",
+        epilog="Exit codes: 0 allowed, 1 policy exceeded, 2 invalid input or arguments.",
         allow_abbrev=False,
         add_help=not silent,
     )
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
-    parser.add_argument("--key", required=True, help="unique key column")
+    key = parser.add_mutually_exclusive_group(required=True)
+    key.add_argument("--key", action="append", help="key columns, comma-separated or repeated")
+    key.add_argument(
+        "--key-literal", action="append", help="one literal name per flag, including commas"
+    )
+    parser.add_argument(
+        "--fail-on", action="append", metavar="EVENTS",
+        help="any (default), none, or a comma-separated subset of added,removed,changed",
+    )
+    for event in EVENTS:
+        parser.add_argument(
+            "--max-" + event, action="append", metavar="N",
+            help=f"allow up to N {event} records (default: 0 for selected events)",
+        )
     parser.add_argument("--columns", required=True, help="comma-separated column names")
     parser.add_argument("--format", choices=["json"], default="json")
     parser.add_argument(
@@ -60,6 +99,8 @@ def _parse(argv: list[str], silent: bool) -> argparse.Namespace:
     args.report = args.report[0] if args.report else "keys"
     if not 1 <= args.csv_field_limit <= MAX_CSV_FIELD_LIMIT:
         raise ValueError("invalid field size")
+    args.keys = args.key_literal or [name for group in args.key for name in group.split(",")]
+    args.limits = _limits(args)
     return args
 
 
@@ -74,12 +115,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     columns = args.columns.split(",")
-    required = {args.key, *columns}
+    required = {*args.keys, *columns}
+    # Custom policies need counts even when no report will be printed.
+    mode = args.report
+    if mode == "quiet" and args.limits != dict.fromkeys(EVENTS, 0):
+        mode = "counts"
     tables = []
     try:
         for side, path in (("before", args.before), ("after", args.after)):
             tables.append(read_table(path, required, csv_field_limit=args.csv_field_limit))
-        report = diff(*tables, key=args.key, columns=columns, report=args.report)
+        report = diff(*tables, key=args.keys, columns=columns, report=mode)
     except TableError as exc:
         if not silent:
             detail = str(exc) if args.report == "keys" else exc.code
@@ -92,5 +137,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if isinstance(report, bool):
         return int(report)
-    print(json.dumps(report, separators=(",", ":")))
-    return int(bool(report["added"] or report["removed"] or report["changed"]))
+    if args.report != "quiet":
+        print(json.dumps(report, separators=(",", ":")))
+    for event, limit in args.limits.items():
+        value = report[event]
+        count = value if isinstance(value, int) else len(value)
+        if count > limit:
+            return 1
+    return 0
