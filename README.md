@@ -8,8 +8,10 @@ edits or check for differences without writing table values to logs.
 
 ## Quick start
 
-From a checkout, install the CLI in a virtual environment. The default
-comparison modes use only the Python standard library at runtime.
+Download the source ZIP or tarball from the
+[GitHub release](https://github.com/sergey15g/InfraDiff/releases/tag/v0.5.0).
+Extract it and open the project directory in a virtual environment.
+The default comparison modes use only the Python standard library at runtime.
 
 ```sh
 python -m pip install .
@@ -23,11 +25,6 @@ infradiff examples/before.json examples/after.json --key id --columns text --rep
 Exit status **1** means the tables differ under the default policy.
 Use `--quiet` for exit status alone. Without a report option the standard
 mode prints identifiers, so choose a report before using shared CI logs.
-
-You can also install the wheel from the
-[GitHub release](https://github.com/sergey15g/InfraDiff/releases/tag/v0.5.0)
-using `python -m pip install ./infradiff-0.5.0-py3-none-any.whl`.
-The example tables are in the source archive.
 
 ## Try the example
 
@@ -94,9 +91,6 @@ python -m pip install '.[low-memory]'
 infradiff examples/catalog-before.csv examples/catalog-after.json \
   --key locale,message_id --columns text --low-memory --memory-mib 8
 ```
-
-For a downloaded wheel, use
-`python -m pip install './infradiff-0.5.0-py3-none-any.whl[low-memory]'`.
 
 The example comparison returns counts and exits with 1. In the CLI, `--low-memory`
 defaults to `counts`. Add `--quiet` for exit status alone. Use either of
