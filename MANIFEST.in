@@ -1,0 +1,3 @@
+include docs/SPEC.md
+include examples/*.json
+include tests/test_*.py

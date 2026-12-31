@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "infradiff"
+version = "0.1.0.dev0"
+description = "Compare two local CSV or JSON tables by unique key."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+classifiers = ["Private :: Do Not Upload"]
+
+[project.scripts]
+infradiff = "infradiff.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
