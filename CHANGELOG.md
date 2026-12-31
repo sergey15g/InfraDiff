@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+- Add a standalone PyPI description with runnable CLI and Python examples.
+- Include the supported Python versions, documentation and security links
+  in the package metadata. The comparison engine and CLI are unchanged.
+
 ## 0.5.0
 
 - Compare unordered tables with `--low-memory` and an encrypted external

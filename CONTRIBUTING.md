@@ -28,3 +28,27 @@ and measurements from the [benchmark protocol](benchmarks/README.md).
   identifiers and column names. Quiet must keep both streams empty.
 - Keep fixtures small and synthetic. Do not commit generated tables, temporary
   files, logs, credentials or build output.
+
+## Checking distributions
+
+Run these commands in a clean checkout and a fresh Python 3.12 environment.
+The build produces a source distribution and builds the wheel from it.
+
+```sh
+python -m pip install --only-binary=:all: build twine check-wheel-contents
+python -m build
+python -m twine check --strict dist/*
+check-wheel-contents dist/*.whl
+python .github/check_package.py
+```
+
+The manual [packaging workflow](https://github.com/sergey15g/InfraDiff/actions)
+also runs the tests against the installed wheel. Leave **Publish to PyPI**
+unchecked for a dry run. Pushes and releases never trigger publication.
+
+For a release, protect the GitHub environment `pypi` with a required reviewer
+and restrict deployments to release tags. Configure a
+[PyPI Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
+for `sergey15g/InfraDiff`, workflow `publish.yml`, environment `pypi`.
+Use the reviewed tag `v<version>` matching `pyproject.toml` for the manual
+run. Only the separate publishing job can request an identity token.

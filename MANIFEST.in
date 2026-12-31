@@ -1,4 +1,4 @@
-include LICENSE CHANGELOG.md CONTRIBUTING.md SECURITY.md
+include LICENSE README.md PYPI.md CHANGELOG.md CONTRIBUTING.md SECURITY.md
 include docs/SPEC.md docs/infradiff-demo.gif
 include examples/*.json
 include examples/*.csv
