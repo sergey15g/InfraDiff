@@ -1,7 +1,7 @@
 # InfraDiff
 
 [![Tests on main](https://github.com/sergey15g/InfraDiff/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sergey15g/InfraDiff/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/sergey15g/InfraDiff?color=2263b4)](https://github.com/sergey15g/InfraDiff/releases/latest)
+[![PyPI version](https://img.shields.io/pypi/v/infradiff?color=2263b4)](https://pypi.org/project/infradiff/)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-326ca4)](pyproject.toml)
 [![MIT license](https://img.shields.io/github/license/sergey15g/InfraDiff?color=07816e)](LICENSE)
 
@@ -16,14 +16,19 @@ to keep identifiers and cell values out of the report.
 
 ## Quick start
 
-Download and extract the [latest GitHub release](https://github.com/sergey15g/InfraDiff/releases/latest)
-or clone this repository. From the project root, install InfraDiff in a
+Install InfraDiff from [PyPI](https://pypi.org/project/infradiff/) in a
 Python 3.11+ virtual environment. The default comparison uses only the
 standard library at runtime.
 
 ```sh
-python -m pip install .
+python -m pip install infradiff
+infradiff --help
 ```
+
+The [standalone example on PyPI](https://pypi.org/project/infradiff/#user-content-try-it-in-a-shell)
+creates its own CSV files. The demo below uses the repository's `examples/`
+directory. Clone the repository or [download and extract the source ZIP](https://github.com/sergey15g/InfraDiff/archive/refs/heads/main.zip),
+then run the commands from the project root.
 
 Compare the [original CSV](examples/catalog-before.csv) with the
 [updated JSON](examples/catalog-after.json) from the demo. Each translation
@@ -127,10 +132,10 @@ infradiff examples/before.json examples/before.json --key id --columns text --so
 
 ### Unordered files with limited RAM
 
-Install the optional encryption dependency from the project checkout.
+Install the optional encryption dependency from PyPI.
 
 ```sh
-python -m pip install '.[low-memory]'
+python -m pip install 'infradiff[low-memory]'
 infradiff examples/catalog-before.csv examples/catalog-after.json \
   --key locale,message_id --columns text --low-memory --memory-mib 8
 ```
