@@ -2,3 +2,4 @@ include docs/SPEC.md
 include examples/*.json
 include examples/*.csv
 include tests/test_*.py
+include benchmarks/compare.py benchmarks/README.md

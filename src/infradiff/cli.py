@@ -6,9 +6,9 @@ from pathlib import Path
 import sys
 from typing import NoReturn, get_args
 
-from .core import Mode, diff
+from .core import Mode
 from .errors import TableError
-from .readers import DEFAULT_CSV_FIELD_LIMIT, MAX_CSV_FIELD_LIMIT, read_table
+from .readers import DEFAULT_CSV_FIELD_LIMIT, MAX_CSV_FIELD_LIMIT, diff_files
 
 EVENTS = ("added", "removed", "changed")
 
@@ -79,6 +79,9 @@ def _parse(argv: list[str], silent: bool) -> argparse.Namespace:
             "--max-" + event, action="append", metavar="N",
             help=f"allow up to N {event} records (default: 0 for selected events)",
         )
+    parser.add_argument(
+        "--sorted", action="store_true", help="merge inputs strictly increasing by key",
+    )
     parser.add_argument("--columns", required=True, help="comma-separated column names")
     parser.add_argument("--format", choices=["json"], default="json")
     parser.add_argument(
@@ -115,20 +118,19 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     columns = args.columns.split(",")
-    required = {*args.keys, *columns}
     # Custom policies need counts even when no report will be printed.
     mode = args.report
     if mode == "quiet" and args.limits != dict.fromkeys(EVENTS, 0):
         mode = "counts"
-    tables = []
     try:
-        for side, path in (("before", args.before), ("after", args.after)):
-            tables.append(read_table(path, required, csv_field_limit=args.csv_field_limit))
-        report = diff(*tables, key=args.keys, columns=columns, report=mode)
+        report = diff_files(
+            args.before, args.after, key=args.keys, columns=columns, report=mode,
+            sorted_keys=args.sorted, csv_field_limit=args.csv_field_limit,
+        )
     except TableError as exc:
         if not silent:
             detail = str(exc) if args.report == "keys" else exc.code
-            print(f"infradiff: {exc.side or side}: {detail}", file=sys.stderr)
+            print(f"infradiff: {exc.side}: {detail}", file=sys.stderr)
         return 2
     except ValueError:
         if not silent:
@@ -138,7 +140,8 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(report, bool):
         return int(report)
     if args.report != "quiet":
-        print(json.dumps(report, separators=(",", ":")))
+        json.dump(report, sys.stdout, separators=(",", ":"))
+        print()
     for event, limit in args.limits.items():
         value = report[event]
         count = value if isinstance(value, int) else len(value)

@@ -22,7 +22,7 @@ This example exits with **1** because the tables differ. To install the
 `infradiff` command from a local wheel in a fresh virtual environment, run
 
 ```sh
-python -m pip install --no-index --no-deps dist/infradiff-0.3.0-py3-none-any.whl
+python -m pip install --no-index --no-deps dist/infradiff-0.4.0-py3-none-any.whl
 infradiff examples/before.json examples/after.json --key id --columns text --format json
 ```
 
@@ -31,6 +31,35 @@ infradiff examples/before.json examples/after.json --key id --columns text --for
 | 0 | Within policy (default: equal) | Full report on stdout |
 | 1 | Policy exceeded (default: any difference) | Full report on stdout |
 | 2 | Invalid input or invocation | Diagnostic on stderr, no report |
+
+## Comparing large files
+
+CSV rows and JSON array members are read incrementally. In the default mode
+inputs can arrive in any order. The index retains keys and the selected
+values from the first input until matched. Right-only keys stay in the index
+for duplicate detection. Unselected fields are validated and discarded.
+Memory still grows with the number of distinct keys.
+
+If both inputs already follow the same strictly increasing key order, use
+`--sorted` to skip the index entirely.
+
+```sh
+infradiff examples/before.json examples/before.json --key id --columns text --sorted --report counts
+```
+
+- This flag checks the existing order. It never sorts or modifies files.
+  Compare strings exactly by Unicode code point, component by component
+  in key order. For example, `1`, `10`, `2` is increasing. Numeric order
+  and locale-aware sorting can produce a different order.
+- In this mode a descending step or duplicate returns 2, even in quiet
+  mode or with `--fail-on none`. No partial report is printed. Omit
+  `--sorted` when you cannot guarantee the input order.
+- With `counts` or `quiet`, a sorted comparison needs only the current
+  records, parsing buffers and counters. A single large field or JSON
+  object can still use substantial memory. The detailed `keys` and
+  `positions` modes retain the findings until both inputs are validated.
+- No intermediate table files are written. See the [benchmark protocol](benchmarks/README.md)
+  for datasets, commands and measurement limits.
 
 ## Composite keys and CI rules
 
@@ -139,8 +168,22 @@ For example, `diff(before, after, key="code", columns=["text"], report="quiet")`
 returns `True` when the selected data differs and `False` on a match.
 CI thresholds belong to the CLI. The Python API always compares all selected data.
 The function raises `ValueError` on invalid input. It leaves both tables unchanged.
-All data is processed in memory. Use non-sensitive keys and field names when
-reports may appear in shared logs. Compared cell values stay out of the report.
+Use non-sensitive keys and field names when reports may appear in shared logs.
+Compared cell values stay out of the report.
+
+`diff` also accepts two independent iterators of records. To process files
+directly, use `diff_files` with paths. Both entry points take the same
+`sorted_keys=True` option for strictly increasing inputs.
+
+```python
+from infradiff import diff_files
+
+summary = diff_files(
+    "examples/catalog-before.csv", "examples/catalog-after.json",
+    key=["locale", "message_id"], columns=["text"], report="counts",
+)
+assert summary["added"] == summary["changed"] == 1
+```
 
 ## Input rules
 

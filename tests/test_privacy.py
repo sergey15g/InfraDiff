@@ -153,3 +153,42 @@ class PrivacyTests(unittest.TestCase):
                              (2, "", expected))
         self.right.write_text("[]", encoding="utf-8")
         self.assertEqual(run_cli(self.args("quiet")), (1, "", ""))
+
+    def test_late_errors_never_emit_partial_differences(self):
+        # Make sure both input buffers have been crossed before a late error.
+        self.left.write_text("PRIVATE_ID,PRIVATE_Z,PRIVATE_A\n", encoding="utf-8")
+        rows = [{"PRIVATE_ID": f"PRIVATE_{i:06}", "PRIVATE_A": "SECRET", "PRIVATE_Z": "x"}
+                for i in range(1500)]
+        for ending, code in (
+            ("," + json.dumps(rows[-1]) + "]", "duplicate_key"),
+            ("," + json.dumps(rows[0]) + "]", "unsorted_key"),
+            ("] PRIVATE_TAIL", "invalid_json_or_duplicate_field"),
+        ):
+            self.right.write_text(json.dumps(rows)[:-1] + ending, encoding="utf-8")
+            for mode in ("keys", *MODES):
+                with self.subTest(mode=mode, code=code):
+                    status, out, err = run_cli(self.args(mode, "--sorted", "--fail-on", "none"))
+                    self.assertEqual((status, out), (2, ""))
+                    self.assertNotIn("PRIVATE", err)
+                    self.assertNotIn("SECRET", err)
+                    if mode == "quiet":
+                        self.assertEqual(err, "")
+                    elif mode != "keys":
+                        self.assertEqual(err, f"infradiff: after: {code}\n")
+
+    def test_sorted_report_streams_and_policy(self):
+        self.left.write_text(
+            "PRIVATE_ID,PRIVATE_Z,PRIVATE_A\nPRIVATE_01,PRIVATE_OLD,foo\n",
+            encoding="utf-8",
+        )
+        self.right.write_text(json.dumps([
+            {"PRIVATE_ID": "PRIVATE_01", "PRIVATE_Z": "PRIVATE_NEW", "PRIVATE_A": "foo"},
+            {"PRIVATE_ID": "PRIVATE_02", "PRIVATE_Z": "PRIVATE_ADD", "PRIVATE_A": "bar"},
+        ]), encoding="utf-8")
+        for mode in MODES:
+            for rule, expected in (("removed", 0), ("added", 1), ("changed", 1)):
+                args = self.args(mode, "--fail-on", rule)
+                result = run_cli(args + ["--sorted"])
+                self.assertEqual(result, run_cli(args))
+                self.assertEqual(result[0], expected)
+                self.assertNotIn("PRIVATE", result[1] + result[2])
